@@ -255,7 +255,7 @@ tr.watch>td:first-child{box-shadow:inset 3px 0 0 var(--long)}
     <details class="more">
       <summary>Как это считается</summary>
       <div class="note">
-        <p><b>Источники.</b> Публичные RPC сетей: события Transfer токенов из списка ниже, крупные переводы ETH и HYPE напрямую, события Issue и Redeem у USDT и сообщения CCTP от Circle. Цены — средние цены Hyperliquid, для wstETH, cbETH, sUSDe и EURC — CoinGecko. Если страница открыта с сайта сборщика на GitHub Pages, она при открытии загружает историю за 7 дней, которую сборщик собирает примерно каждые 10 минут, и продолжает с того места, где он остановился. Сборщик не хранит DeFi‑операции и переводы внутри одной биржи, чтобы неделя истории помещалась в файл: они видны, только пока страница сама сканирует сети. Открытая с диска, она хранит в браузере только последние 48 часов.</p>
+        <p><b>Источники.</b> Публичные RPC сетей: события Transfer токенов из списка ниже, крупные переводы ETH и HYPE напрямую, события Issue и Redeem у USDT и сообщения CCTP от Circle. Цены — средние цены Hyperliquid, для wstETH, cbETH, sUSDe и EURC — CoinGecko. Если страница открыта с сайта сборщика на GitHub Pages, она при открытии загружает историю за 7 дней, которую сборщик собирает примерно каждые 10 минут, и продолжает с того места, где он остановился. Чтобы неделя истории помещалась в файл, сборщик хранит переводы от $1M за 7 дней, а от $100k до $1M — только потоки бирж, Hyperliquid и взломы за последние 48 часов. DeFi‑операции и переводы внутри одной биржи он не хранит совсем: они видны, только пока страница сама сканирует сети. Открытая с диска, она хранит в браузере только последние 48 часов.</p>
         <p><b>Метки.</b> <span id="labelCount"></span></p>
         <p>Источники кошельков бирж, по убыванию доверия: официальный список адресов proof‑of‑reserves Binance (332 адреса), адреса бирж из открытых адаптеров DefiLlama, общий список биржевых адресов Dune (cex_evms, обновлён 25 ноября 2026), затем метки Etherscan из наборов eth-labels и etherscan-labels. Из списка Dune убраны DEX‑роутеры, токен‑контракты, стейкинг и платёжные сервисы, чтобы обычные свопы не считались заводом на биржу. Взломщики, фишинг и санкционные адреса взяты из wallet-attribution и eth-labels.</p>
         <p>Горячие кошельки бирж — обычные адреса, которые работают во всех сетях, поэтому метка биржи переносится на Arbitrum, Base и HyperEVM. Если в другой сети по этому адресу стоит контракт, метка там не применяется: контракт может принадлежать кому угодно. Переводы между кошельками одной биржи считаются внутренними и в потоках не учитываются. Метки всё равно неполные, особенно адреса пополнения пользователей: открытого обновляемого источника для них нет.</p>
@@ -592,6 +592,24 @@ async function chainLoop(chain) {
   }
 }
 
+/* ---------- compact storage format shared by the collector and the page ----------
+   one array per transfer: chain, tx, rest of id, time (s), from, to, symbol, group, amount, usd, extras */
+const CH_CODE = { eth: "e", arb: "a", base: "b", hevm: "y", core: "c" }, CH_BY = Object.fromEntries(Object.entries(CH_CODE).map(([k, v]) => [v, k]));
+const TOKMAP = new Map(Object.entries(TOKENS).flatMap(([c, l]) => l.map(t => [c + ":" + t[1], t[0]])));
+const EXTRA = ["cctp", "mint", "hl", "dir", "note"];
+function encodeLegs(legs) {
+  return { v: 2, legs: legs.map(l => { const x = {}; for (const k of EXTRA) if (l[k] != null) x[k] = l[k];
+    const rest = l.id.slice(l.chain.length + 1 + l.tx.length + 1);
+    return [CH_CODE[l.chain], l.tx, rest, Math.round(l.ts / 1000), l.from, l.to, l.sym, l.grp, +(+l.amt).toPrecision(8), Math.round(l.usd), Object.keys(x).length ? x : 0]; }) };
+}
+function decodeLegs(j) {
+  if (!j || !Array.isArray(j.legs)) return [];
+  if (j.v !== 2) return j.legs;
+  return j.legs.map(([c, tx, rest, ts, from, to, sym, grp, amt, usd, x]) => { const chain = CH_BY[c];
+    const tok = chain === "core" ? sym : rest === "n" ? "native" : TOKMAP.get(chain + ":" + sym) || sym;
+    return Object.assign({ id: chain + ":" + tx + ":" + rest, chain, tx, ts: ts * 1000, from, to, sym, grp, amt, usd, tok }, x || {}); });
+}
+
 /* ---------- HyperCore for watched addresses ---------- */
 const coreSeen = {};
 async function corePass() {
@@ -873,15 +891,17 @@ function setupControls() {
 
 /* ---------- history from the collector (GitHub Pages: data/legs.json next to this page) ---------- */
 let REMOTE = null;
-async function loadRemote() {
+/* full history once on open, then the small "last 2 hours" file every 5 minutes */
+async function loadRemote(file) {
   if (location.protocol === "file:") return false;
   try {
-    const r = await fetch("data/legs.json?t=" + Math.floor(Date.now() / 60000), { cache: "no-store" });
+    const r = await fetch("data/" + (file || "legs.json") + "?t=" + Math.floor(Date.now() / 60000), { cache: "no-store" });
     if (!r.ok) return false;
     const j = await r.json(); if (!j || !Array.isArray(j.legs)) return false;
-    REMOTE = { updated: j.updated, cursor: j.cursor || {}, errors: j.errors || {}, n: j.legs.length };
+    const legs = decodeLegs(j);
+    REMOTE = { updated: j.updated, cursor: j.cursor || {}, errors: j.errors || {}, n: legs.length };
     const byChain = {};
-    for (const l of j.legs) { if (LEGS.has(l.id)) continue; classify(l); LEGS.set(l.id, l); (byChain[l.chain] = byChain[l.chain] || []).push(l); }
+    for (const l of legs) { if (LEGS.has(l.id)) continue; classify(l); LEGS.set(l.id, l); (byChain[l.chain] = byChain[l.chain] || []).push(l); }
     if (j.watch && ls.get(K.watch) == null) { $("watchBox").value = j.watch; WATCH = parseLines(j.watch, false); }
     /* pick up live scanning where the collector stopped, so nothing is missed in between */
     for (const [c, n] of Object.entries(REMOTE.cursor)) if (CHAINS[c] && (CURSOR[c] == null || CURSOR[c] < n)) CURSOR[c] = n;
@@ -903,7 +923,7 @@ async function main() {
   const hasRemote = await loadRemote();
   if (ui.live == null) ui.live = !(hasRemote && matchMedia("(max-width: 720px)").matches);
   $("live").checked = ui.live; render(); chips(); refreshStatus();
-  setInterval(loadRemote, 5 * 60000);
+  setInterval(() => loadRemote(hasRemote ? "recent.json" : "legs.json"), 5 * 60000);
   for (const c of Object.keys(CHAINS)) chainLoop(c);
   coreLoop();
   setInterval(() => { if (!paused) { render(); refreshStatus(); } }, 30000);

@@ -244,6 +244,24 @@ async function chainLoop(chain) {
   }
 }
 
+/* ---------- compact storage format shared by the collector and the page ----------
+   one array per transfer: chain, tx, rest of id, time (s), from, to, symbol, group, amount, usd, extras */
+const CH_CODE = { eth: "e", arb: "a", base: "b", hevm: "y", core: "c" }, CH_BY = Object.fromEntries(Object.entries(CH_CODE).map(([k, v]) => [v, k]));
+const TOKMAP = new Map(Object.entries(TOKENS).flatMap(([c, l]) => l.map(t => [c + ":" + t[1], t[0]])));
+const EXTRA = ["cctp", "mint", "hl", "dir", "note"];
+function encodeLegs(legs) {
+  return { v: 2, legs: legs.map(l => { const x = {}; for (const k of EXTRA) if (l[k] != null) x[k] = l[k];
+    const rest = l.id.slice(l.chain.length + 1 + l.tx.length + 1);
+    return [CH_CODE[l.chain], l.tx, rest, Math.round(l.ts / 1000), l.from, l.to, l.sym, l.grp, +(+l.amt).toPrecision(8), Math.round(l.usd), Object.keys(x).length ? x : 0]; }) };
+}
+function decodeLegs(j) {
+  if (!j || !Array.isArray(j.legs)) return [];
+  if (j.v !== 2) return j.legs;
+  return j.legs.map(([c, tx, rest, ts, from, to, sym, grp, amt, usd, x]) => { const chain = CH_BY[c];
+    const tok = chain === "core" ? sym : rest === "n" ? "native" : TOKMAP.get(chain + ":" + sym) || sym;
+    return Object.assign({ id: chain + ":" + tx + ":" + rest, chain, tx, ts: ts * 1000, from, to, sym, grp, amt, usd, tok }, x || {}); });
+}
+
 /* ---------- HyperCore for watched addresses ---------- */
 const coreSeen = {};
 async function corePass() {
@@ -287,9 +305,13 @@ CHAINS.hevm.span = 100; CHAINS.hevm.native.batch = 5; CHAINS.hevm.native.par = 2
 for (const [k, v] of Object.entries(readJson(PREV + "/code.json", {}))) CODE.set(k, v);
 /* keep only what the page shows by default: DeFi and moves inside one exchange are noise and would crowd out the week of history */
 const NOISE_KINDS = new Set(["defi", "cex_int"]);
-const worth = l => !NOISE_KINDS.has(l.kind) || WATCH.has(l.from) || WATCH.has(l.to);
+/* two tiers: from $1M everything worth keeping stays 7 days; $100k–1M only exchange flows, Hyperliquid and exploits, for 48 hours */
+const watched = l => WATCH.has(l.from) || WATCH.has(l.to);
+const SMALL_KINDS = new Set(["cex_in", "cex_out", "cex_cex", "hl", "exploit"]);
+const worth = l => watched(l) || (!NOISE_KINDS.has(l.kind) && (l.usd >= 1e6 || (SMALL_KINDS.has(l.kind) && l.ts >= Date.now() - LOCAL_MS)));
 const t0 = Date.now();
-const prev = readJson(PREV + "/legs.json", { legs: [] }), state = readJson(PREV + "/state.json", {});
+const prevRaw = readJson(PREV + "/legs.json", { legs: [] }), state = readJson(PREV + "/state.json", {});
+const prev = { legs: decodeLegs(prevRaw) };
 const cut = Date.now() - KEEP_MS;
 for (const l of prev.legs || []) if (l.ts >= cut) LEGS.set(l.id, l);   // classified after the watch list is loaded
 Object.assign(CURSOR, state.cursor || {}); Object.assign(coreSeen, state.core || {});
@@ -316,10 +338,11 @@ for (const c of Object.keys(CHAINS)) { if (Date.now() > globalThis.STOP_AT + 60e
 for (const l of LEGS.values()) classify(l);
 const kinds = {}; for (const l of LEGS.values()) kinds[l.kind] = (kinds[l.kind] || 0) + 1;
 console.log("kinds before filtering", JSON.stringify(kinds));
-const legs = [...LEGS.values()].filter(l => l.ts >= cut && worth(l)).sort((a, b) => b.ts - a.ts).slice(0, MAX_LEGS)
-  .map(l => { const o = { ...l }; delete o.kind; o.usd = Math.round(o.usd); o.amt = +o.amt.toPrecision(8); return o; });
+const legs = [...LEGS.values()].filter(l => l.ts >= cut && worth(l)).sort((a, b) => b.ts - a.ts).slice(0, MAX_LEGS);
 fs.mkdirSync(OUT, { recursive: true });
-fs.writeFileSync(OUT + "/legs.json", JSON.stringify({ updated: Date.now(), cursor: CURSOR, errors, watch: watchTxt, legs }));
+const meta = { updated: Date.now(), cursor: CURSOR, errors, watch: watchTxt };
+fs.writeFileSync(OUT + "/legs.json", JSON.stringify({ ...meta, ...encodeLegs(legs) }));
+fs.writeFileSync(OUT + "/recent.json", JSON.stringify({ ...meta, ...encodeLegs(legs.filter(l => l.ts >= Date.now() - 2 * 3600e3)) }));
 let code = [...CODE]; if (code.length > 200000) code = code.slice(-150000);
 fs.writeFileSync(OUT + "/code.json", JSON.stringify(Object.fromEntries(code)));
 fs.writeFileSync(OUT + "/state.json", JSON.stringify({ cursor: CURSOR, core: coreSeen, updated: Date.now() }));
