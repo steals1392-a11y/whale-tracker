@@ -1,9 +1,10 @@
-// Generated from the tracker page: the same scanning code, run once per GitHub Actions job.
+// Generated from the tracker page: the same scanning code and labels, run once per GitHub Actions job.
+import fs from "node:fs";
 const ls = { get() { return null; }, set() {} };
 const short = a => a.slice(0, 6) + "…" + a.slice(-4);
 let paused = false; function schedule() {} function chips() {} function refreshStatus() {}
 const ui = { live: true };
-const LBL = {"n": ["Hyperliquid: Bridge2", "Hyperliquid: CCTP \u0434\u0435\u043f\u043e\u0437\u0438\u0442"], "a": "2df1c51e09aecf9cacb7bc98cb1742757f163df7h0,a;a95d9c1f655341597c94393fddc30cf3c08e4fceh1,a"};
+const LBL = JSON.parse(fs.readFileSync(new URL("./labels.json", import.meta.url), "utf8"));
 const DEFAULT_WATCH = `0xb83de012dba672c76a7dbbbf3e459cb59d7d6e36 Шорт-корзина 1
 0x5b5d51203a0f9079f8aeb098a6523a13f298c060 Шорт-корзина 2
 0xed0c6079229e2d407672a117c22b62064f4a4312 Связан с шорт-корзинами`;
@@ -275,7 +276,6 @@ async function coreLoop() { for (;;) { if (!paused && WATCH.size) await corePass
 
 
 /* ======================= collector (Node 20+, GitHub Actions) ======================= */
-import fs from "node:fs";
 const OUT = process.env.OUT_DIR || "site/data";
 const PREV = process.env.PREV_DIR || "prev";
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return d; } };
@@ -283,14 +283,19 @@ const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8"))
 CHAINS.eth.back = 300; CHAINS.arb.back = 14400; CHAINS.base.back = 1800; CHAINS.hevm.back = 3600;
 CHAINS.eth.native.back = CHAINS.eth.span; CHAINS.eth.native.batch = 4; CHAINS.eth.native.par = 5;
 CHAINS.hevm.span = 100; CHAINS.hevm.native.batch = 5; CHAINS.hevm.native.par = 2;   // HyperEVM's public node refuses large batch responses
-checkCode = async () => {};          // contract checks run in the page, with the labels
+/* contract checks are remembered between runs */
+for (const [k, v] of Object.entries(readJson(PREV + "/code.json", {}))) CODE.set(k, v);
+/* keep only what the page shows by default: DeFi and moves inside one exchange are noise and would crowd out the week of history */
+const NOISE_KINDS = new Set(["defi", "cex_int"]);
+const worth = l => !NOISE_KINDS.has(l.kind) || WATCH.has(l.from) || WATCH.has(l.to);
 const t0 = Date.now();
 const prev = readJson(PREV + "/legs.json", { legs: [] }), state = readJson(PREV + "/state.json", {});
 const cut = Date.now() - KEEP_MS;
-for (const l of prev.legs || []) if (l.ts >= cut) LEGS.set(l.id, l);
+for (const l of prev.legs || []) if (l.ts >= cut) LEGS.set(l.id, l);   // classified after the watch list is loaded
 Object.assign(CURSOR, state.cursor || {}); Object.assign(coreSeen, state.core || {});
 const watchTxt = fs.existsSync("watch.txt") ? fs.readFileSync("watch.txt", "utf8") : DEFAULT_WATCH;
 WATCH = parseLines(watchTxt, false);
+for (const l of LEGS.values()) classify(l);
 await loadPrices();
 if (!MIDS.ETH) { console.error("no prices from Hyperliquid, skipping this run"); process.exit(1); }
 const errors = {}, before = LEGS.size;
@@ -306,10 +311,17 @@ await Promise.all(Object.keys(CHAINS).map(async c => {
   console.log(`${c} done: ${JSON.stringify(prog[c] || {})} in ${Math.round((Date.now() - t0) / 1000)}s`);
 }));
 try { await corePass(); } catch (e) { errors.core = String(e.message || e); }
-const legs = [...LEGS.values()].filter(l => l.ts >= cut).sort((a, b) => b.ts - a.ts).slice(0, MAX_LEGS)
+/* contract check for addresses left unchecked (legs read before a check finished), then the final classification */
+for (const c of Object.keys(CHAINS)) { if (Date.now() > globalThis.STOP_AT + 60e3) break; try { await checkCode(c, [...LEGS.values()].filter(l => l.chain === c && l.ts >= cut)); } catch (e) {} }
+for (const l of LEGS.values()) classify(l);
+const kinds = {}; for (const l of LEGS.values()) kinds[l.kind] = (kinds[l.kind] || 0) + 1;
+console.log("kinds before filtering", JSON.stringify(kinds));
+const legs = [...LEGS.values()].filter(l => l.ts >= cut && worth(l)).sort((a, b) => b.ts - a.ts).slice(0, MAX_LEGS)
   .map(l => { const o = { ...l }; delete o.kind; o.usd = Math.round(o.usd); o.amt = +o.amt.toPrecision(8); return o; });
 fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(OUT + "/legs.json", JSON.stringify({ updated: Date.now(), cursor: CURSOR, errors, watch: watchTxt, legs }));
+let code = [...CODE]; if (code.length > 200000) code = code.slice(-150000);
+fs.writeFileSync(OUT + "/code.json", JSON.stringify(Object.fromEntries(code)));
 fs.writeFileSync(OUT + "/state.json", JSON.stringify({ cursor: CURSOR, core: coreSeen, updated: Date.now() }));
 console.log(`legs: ${before} -> ${legs.length} (+${LEGS.size - before}), errors: ${JSON.stringify(errors)}, ${Math.round((Date.now() - t0) / 1000)}s`);
 console.log("cursors", JSON.stringify(CURSOR));

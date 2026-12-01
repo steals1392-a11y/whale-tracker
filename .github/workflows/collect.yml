@@ -56,7 +56,7 @@ jobs:
         run: node collector.mjs
 
       - name: Keep data for the next run
-        run: rm -rf prev && mkdir -p prev && cp site/data/legs.json site/data/state.json prev/
+        run: rm -rf prev && mkdir -p prev && cp site/data/legs.json site/data/state.json site/data/code.json prev/ && rm site/data/code.json
 
       - name: Save data
         uses: actions/cache/save@v4
