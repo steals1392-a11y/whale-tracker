@@ -567,10 +567,12 @@ async function scanChain(chain) {
     }
     if (C.native) {
       const nb = Math.min(to - from + 1, C.native.back);
-      for (let s = to - nb + 1; s <= to; s += C.native.batch) {
-        const ns = []; for (let b = s; b < Math.min(to + 1, s + C.native.batch); b++) ns.push([hex(b), true]);
-        const blocks = await rpc(chain, "eth_getBlockByNumber", null, ns);
-        for (const b of blocks) { if (!b) continue; const ts = parseInt(b.timestamp, 16) * 1000;
+      const batches = []; for (let s = to - nb + 1; s <= to; s += C.native.batch) { const ns = []; for (let b = s; b < Math.min(to + 1, s + C.native.batch); b++) ns.push([hex(b), true]); batches.push(ns); }
+      /* full blocks are heavy: fetch a few batches at once (the collector raises this) */
+      const par = C.native.par || 1;
+      for (let i = 0; i < batches.length; i += par) {
+        const results = await Promise.all(batches.slice(i, i + par).map(ns => rpc(chain, "eth_getBlockByNumber", null, ns)));
+        for (const blocks of results) for (const b of blocks) { if (!b) continue; const ts = parseInt(b.timestamp, 16) * 1000;
           for (const x of b.transactions) { if (!x.value || x.value === "0x0" || !x.to) continue; const amt = units(x.value, 18), usd = amt * price(C.native.p);
             const leg = { id: chain + ":" + x.hash + ":n", chain, tx: x.hash, bn: parseInt(b.number, 16), ts, from: x.from.toLowerCase(), to: x.to.toLowerCase(), tok: "native", sym: C.native.sym, grp: chain === "eth" ? "eth" : "hype", amt, usd };
             if (!keep(leg) || LEGS.has(leg.id)) continue; classify(leg); LEGS.set(leg.id, leg); fresh.push(leg); added++; } }
