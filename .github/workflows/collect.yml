@@ -1,0 +1,55 @@
+name: Сбор крупных переводов
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # GitHub may start a run 5–15 minutes late; the collector catches up
+  workflow_dispatch:          # the "Run workflow" button
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The previous run's data lives on the published site itself: no commits, the repository does not grow.
+      - name: Previous data
+        run: |
+          mkdir -p prev
+          curl -sfL "${{ steps.pages.outputs.base_url }}/data/legs.json" -o prev/legs.json || echo '{"legs":[]}' > prev/legs.json
+          curl -sfL "${{ steps.pages.outputs.base_url }}/data/state.json" -o prev/state.json || echo '{}' > prev/state.json
+          ls -la prev
+
+      - name: Collect
+        run: node collector.mjs
+
+      - name: Build site
+        run: cp index.html site/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
