@@ -120,7 +120,7 @@ async function rpc(chain, method, params, batch) {
     if (method === "eth_getLogs" && NO_LOGS.has(url) && NO_LOGS.size < C.rpc.length) continue;
     try {
       const body = batch ? batch.map((p, n) => ({ jsonrpc: "2.0", id: n, method, params: p })) : { jsonrpc: "2.0", id: 1, method, params };
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
       const txt = await r.text(); let j = null; try { j = JSON.parse(txt); } catch (e) {}
       const errMsg = !j ? "HTTP " + r.status : Array.isArray(j) ? (j.find(x => x.error)?.error?.message || "") : (j.error ? (j.error.message || JSON.stringify(j.error)) : j.message && !("result" in j) ? j.message : "");
       if (errMsg || !r.ok) {
@@ -184,6 +184,7 @@ async function scanChain(chain) {
   const toks = TOKENS[chain], tmap = new Map(toks.map(t => [t[0], t]));
   let span = C.span;
   while (CURSOR[chain] < head) {
+    if (globalThis.STOP_AT && Date.now() > globalThis.STOP_AT) break;   /* collector's time budget; progress so far is kept */
     const from = CURSOR[chain] + 1, to = Math.min(head, from + span - 1);
     let logs, mt;
     try {
@@ -228,6 +229,7 @@ async function scanChain(chain) {
     }
     await checkCode(chain, fresh);
     CURSOR[chain] = to;
+    if (globalThis.ON_CHUNK) globalThis.ON_CHUNK(chain, from, to, head, added);
     if (added) schedule();
   }
   LAG[chain] = Math.max(0, (Date.now() - headTs) / 1000);
@@ -289,10 +291,16 @@ WATCH = parseLines(watchTxt, false);
 await loadPrices();
 if (!MIDS.ETH) { console.error("no prices from Hyperliquid, skipping this run"); process.exit(1); }
 const errors = {}, before = LEGS.size;
+/* time budget: stop reading new chunks after 8 minutes; whatever was read is saved and the next run continues from there */
+globalThis.STOP_AT = t0 + 8 * 60e3;
+const prog = {};
+globalThis.ON_CHUNK = (c, from, to, head, added) => { const p = prog[c] = prog[c] || { n: 0, legs: 0 }; p.n++; p.legs += added; p.left = head - to;
+  if (p.n % 10 === 0) console.log(`${c}: ${p.n} chunks, ${p.legs} transfers, ${p.left} blocks left, ${Math.round((Date.now() - t0) / 1000)}s`); };
 await Promise.all(Object.keys(CHAINS).map(async c => {
-  const deadline = Date.now() + 8 * 60e3; let ok = false;
-  while (!ok && Date.now() < deadline) { try { await scanChain(c); ok = true; } catch (e) { errors[c] = String(e.message || e); await sleep(3000); } }
+  let ok = false;
+  while (!ok && Date.now() < globalThis.STOP_AT) { try { await scanChain(c); ok = true; } catch (e) { errors[c] = String(e.message || e); console.log(c, "error:", errors[c]); await sleep(3000); } }
   if (ok) delete errors[c];
+  console.log(`${c} done: ${JSON.stringify(prog[c] || {})} in ${Math.round((Date.now() - t0) / 1000)}s`);
 }));
 try { await corePass(); } catch (e) { errors.core = String(e.message || e); }
 const legs = [...LEGS.values()].filter(l => l.ts >= cut).sort((a, b) => b.ts - a.ts).slice(0, MAX_LEGS)

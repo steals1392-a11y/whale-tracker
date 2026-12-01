@@ -469,7 +469,7 @@ async function rpc(chain, method, params, batch) {
     if (method === "eth_getLogs" && NO_LOGS.has(url) && NO_LOGS.size < C.rpc.length) continue;
     try {
       const body = batch ? batch.map((p, n) => ({ jsonrpc: "2.0", id: n, method, params: p })) : { jsonrpc: "2.0", id: 1, method, params };
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
       const txt = await r.text(); let j = null; try { j = JSON.parse(txt); } catch (e) {}
       const errMsg = !j ? "HTTP " + r.status : Array.isArray(j) ? (j.find(x => x.error)?.error?.message || "") : (j.error ? (j.error.message || JSON.stringify(j.error)) : j.message && !("result" in j) ? j.message : "");
       if (errMsg || !r.ok) {
@@ -533,6 +533,7 @@ async function scanChain(chain) {
   const toks = TOKENS[chain], tmap = new Map(toks.map(t => [t[0], t]));
   let span = C.span;
   while (CURSOR[chain] < head) {
+    if (globalThis.STOP_AT && Date.now() > globalThis.STOP_AT) break;   /* collector's time budget; progress so far is kept */
     const from = CURSOR[chain] + 1, to = Math.min(head, from + span - 1);
     let logs, mt;
     try {
@@ -577,6 +578,7 @@ async function scanChain(chain) {
     }
     await checkCode(chain, fresh);
     CURSOR[chain] = to;
+    if (globalThis.ON_CHUNK) globalThis.ON_CHUNK(chain, from, to, head, added);
     if (added) schedule();
   }
   LAG[chain] = Math.max(0, (Date.now() - headTs) / 1000);
