@@ -2,7 +2,9 @@ name: Сбор крупных переводов
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # GitHub may start a run 5–15 minutes late; the collector catches up
+    # Off the round minutes: GitHub delays or drops scheduled runs at :00/:15/:30/:45 under load.
+    # The schedule is only a backup; each run queues the next one itself (last step).
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:          # the "Run workflow" button
   push:
     branches: [main]
@@ -11,7 +13,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
-  actions: read
+  actions: write
 
 concurrency:
   group: collect
@@ -20,7 +22,7 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -71,3 +73,15 @@ jobs:
 
       - id: deploy
         uses: actions/deploy-pages@v4
+
+      # Keep the chain going: about every 10 minutes, start the next run.
+      # A run started by the workflow's own token is allowed for workflow_dispatch.
+      - name: Queue the next run
+        if: always() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          started=$(date -d "$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }} --jq .run_started_at)" +%s)
+          wait=$(( 600 - ($(date +%s) - started) ))
+          if [ "$wait" -gt 0 ]; then echo "waiting ${wait}s"; sleep "$wait"; fi
+          gh workflow run collect.yml --ref main --repo ${{ github.repository }}
