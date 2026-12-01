@@ -11,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: collect
@@ -33,16 +34,33 @@ jobs:
         with:
           node-version: 22
 
-      # The previous run's data lives on the published site itself: no commits, the repository does not grow.
-      - name: Previous data
+      # The previous run's data: from the Actions cache, or else from the published site.
+      # No commits, so the repository does not grow.
+      - name: Restore previous data
+        uses: actions/cache/restore@v4
+        with:
+          path: prev
+          key: data-${{ github.run_id }}
+          restore-keys: data-
+
+      - name: Previous data from the site
         run: |
           mkdir -p prev
-          curl -sfL "${{ steps.pages.outputs.base_url }}/data/legs.json" -o prev/legs.json || echo '{"legs":[]}' > prev/legs.json
-          curl -sfL "${{ steps.pages.outputs.base_url }}/data/state.json" -o prev/state.json || echo '{}' > prev/state.json
+          [ -s prev/legs.json ] || curl -sfL "${{ steps.pages.outputs.base_url }}/data/legs.json" -o prev/legs.json || echo '{"legs":[]}' > prev/legs.json
+          [ -s prev/state.json ] || curl -sfL "${{ steps.pages.outputs.base_url }}/data/state.json" -o prev/state.json || echo '{}' > prev/state.json
           ls -la prev
 
       - name: Collect
         run: node collector.mjs
+
+      - name: Keep data for the next run
+        run: rm -rf prev && mkdir -p prev && cp site/data/legs.json site/data/state.json prev/
+
+      - name: Save data
+        uses: actions/cache/save@v4
+        with:
+          path: prev
+          key: data-${{ github.run_id }}
 
       - name: Build site
         run: cp index.html site/index.html

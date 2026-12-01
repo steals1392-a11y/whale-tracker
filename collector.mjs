@@ -280,6 +280,7 @@ const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8"))
 /* one pass instead of a live loop: catch up up to 3 hours per chain; a longer gap restarts from one hour back */
 CHAINS.eth.back = 300; CHAINS.arb.back = 14400; CHAINS.base.back = 1800; CHAINS.hevm.back = 3600;
 CHAINS.eth.native.back = CHAINS.eth.span; CHAINS.eth.native.batch = 5;
+CHAINS.hevm.span = 100; CHAINS.hevm.native.batch = 5;   // HyperEVM's public node refuses large batch responses
 checkCode = async () => {};          // contract checks run in the page, with the labels
 const t0 = Date.now();
 const prev = readJson(PREV + "/legs.json", { legs: [] }), state = readJson(PREV + "/state.json", {});
